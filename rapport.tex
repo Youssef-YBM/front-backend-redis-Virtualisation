@@ -1,0 +1,429 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage[margin=2.5cm,headheight=14pt]{geometry}
+\usepackage{lmodern}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,fit,babel}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+\addto\captionsfrench{\renewcommand{\tablename}{Tableau}}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Virtualisation -- Docker Compose}
+\fancyhead[R]{\small ERRAMI YOUSSEF}
+\fancyfoot[C]{\thepage}
+
+\renewcommand{\lstlistingname}{Listing}
+\lstset{
+  basicstyle=\ttfamily\small,
+  frame=single,
+  framesep=6pt,
+  captionpos=b,
+  breaklines=true,
+  showstringspaces=false,
+  columns=fullflexible,
+  keepspaces=true,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {à}{{\`a}}1 {ê}{{\^e}}1 {ç}{{\c{c}}}1
+           {ô}{{\^o}}1 {É}{{\'E}}1 {û}{{\^u}}1 {î}{{\^i}}1
+}
+
+\tikzset{
+  boite/.style={draw, minimum width=2.5cm, minimum height=1.1cm,
+    align=center, font=\small},
+  fleche/.style={-{Stealth[length=2mm]}},
+  retour/.style={fleche, dashed},
+  etiq/.style={font=\scriptsize, align=center}
+}
+
+% Classe UML : nom, attributs, méthodes
+\newcommand{\classe}[3]{%
+  \begin{tabular}{|p{3.5cm}|}\hline
+  \centering\textbf{#1}\tabularnewline \hline
+  \raggedright\ttfamily #2\tabularnewline \hline
+  \raggedright\ttfamily #3\tabularnewline \hline
+  \end{tabular}}
+
+\title{Front-end, back-end et cache Redis\\avec Docker Compose}
+\author{ERRAMI YOUSSEF\\[2pt] \small ILISI 2 -- Virtualisation}
+\date{\today}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\section{Introduction}
+Ce TP reprend l'application du TP1, qui affiche les dix premières chansons d'un
+classement musical, et la fait évoluer sur trois points :
+\begin{itemize}
+  \item le \textbf{front} (HTML, CSS, JavaScript) est séparé du \textbf{back} : le
+        navigateur appelle l'API JSON du back avec \texttt{fetch}. Les deux restent
+        dans \textbf{le même conteneur}, servis par le même serveur Express ;
+  \item le cache des classements est déplacé dans un conteneur \textbf{Redis} ;
+  \item les deux conteneurs sont décrits et lancés par \textbf{Docker Compose}, et
+        reliés par un \textbf{réseau bridge}.
+\end{itemize}
+La structure du code est conservée : contrôleur, service, registre et providers.
+Le cache reste géré par la classe abstraite \texttt{Provider}.
+
+\section{Architecture}
+L'application comporte deux conteneurs (figure~\ref{fig:architecture}) :
+\begin{itemize}
+  \item \texttt{app} : le front (dossier \texttt{public/}) et le back (API
+        \texttt{/api}), construit à partir du Dockerfile ;
+  \item \texttt{redis} : l'image officielle \texttt{redis:7-alpine}, qui stocke le
+        cache.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[boite] (nav) at (0,0)    {Navigateur};
+  \node[boite] (app) at (5,0)    {Conteneur \texttt{app}\\front + back\\(port 3000)};
+  \node[boite] (red) at (10,0)   {Conteneur \texttt{redis}\\(port 6379)};
+  \node[boite] (ext) at (5,-3.4) {Apple / Spotify\\(Internet)};
+
+  \draw[fleche] (nav.east) -- node[etiq, above]{localhost:3000} (app.west);
+  \draw[fleche] (app.east) -- node[etiq, above]{redis:6379} (red.west);
+  \draw[fleche] (app.south) -- node[etiq, right]{HTTP(S)} (ext.north);
+
+  \node[draw, dashed, fit=(app)(red), inner sep=4mm,
+    label={[font=\small]above:Réseau bridge \texttt{top10-net}}] (net) {};
+  \node[draw, dotted, thick, fit=(nav)(net), inner sep=5mm,
+    label={[font=\small]above:Machine hôte (Docker)}] {};
+\end{tikzpicture}
+\caption{Architecture : deux conteneurs sur un réseau bridge}
+\label{fig:architecture}
+\end{figure}
+
+Seul le port 3000 du conteneur \texttt{app} est publié sur la machine. Redis
+n'est joignable que depuis le réseau bridge.
+
+\section{Réseau bridge}
+Un réseau \emph{bridge} est un réseau virtuel privé créé par Docker sur la machine
+hôte. Le fichier \texttt{docker-compose.yml} déclare le réseau \texttt{top10-net}
+(pilote \texttt{bridge}) et y connecte les deux services :
+\begin{itemize}
+  \item chaque conteneur reçoit une adresse IP privée sur ce réseau (par exemple
+        172.18.0.2 pour \texttt{redis} et 172.18.0.3 pour \texttt{app}) ;
+  \item Docker fournit un DNS interne : le nom du service sert de nom d'hôte. Le
+        back se connecte donc à \texttt{redis://redis:6379} sans connaître
+        l'adresse IP, qui peut changer à chaque démarrage ;
+  \item le réseau isole les conteneurs : sans publication de port (\texttt{ports}),
+        un service n'est pas accessible depuis la machine. C'est le cas de Redis ;
+  \item la publication \texttt{3000:3000} relie le port de la machine à celui du
+        conteneur \texttt{app}, ce qui rend la page accessible au navigateur.
+\end{itemize}
+
+\section{Cache Redis dans \texttt{Provider}}
+Dans le TP1, le cache était une variable en mémoire de chaque provider. Il est
+maintenant stocké dans Redis, mais toujours géré par \texttt{Provider} : le
+contrôleur et le service ne changent pas. La classe \texttt{RedisCache} isole
+l'accès à Redis (méthodes \texttt{get} et \texttt{set}) et convertit les listes en
+texte JSON. Elle est créée une seule fois dans \texttt{server.js} et transmise à
+chaque provider par son constructeur (listing~\ref{lst:provider}).
+
+\begin{lstlisting}[language=Java, caption={Méthode \texttt{getTopSongs()} de \texttt{Provider}}, label={lst:provider}]
+async getTopSongs() {
+  const cached = await this.cache.get(this.key);   // top10:itunes
+  if (cached) return cached;                       // moins de 10 min
+  try {
+    const songs = await this.fetchTopSongs();      // appel à la source
+    await this.cache.set(this.key, songs, this.ttlSeconds);
+    await this.cache.set(`${this.key}:secours`, songs);
+    return songs;
+  } catch (err) {
+    const backup = await this.cache.get(`${this.key}:secours`);
+    if (backup) return backup;                     // source en panne
+    throw err;
+  }
+}
+\end{lstlisting}
+
+Deux clés sont utilisées par provider (tableau~\ref{tab:cles}).
+
+\begin{table}[H]
+\centering
+\begin{tabular}{llp{5.6cm}}
+\toprule
+\textbf{Clé} & \textbf{Durée de vie} & \textbf{Rôle} \\
+\midrule
+\texttt{top10:itunes}         & 600 s (\texttt{EX 600}) & Cache valide, supprimé par Redis à expiration \\
+\texttt{top10:itunes:secours} & Illimitée & Dernière liste connue, si la source échoue \\
+\bottomrule
+\end{tabular}
+\caption{Clés Redis du provider iTunes}
+\label{tab:cles}
+\end{table}
+
+L'expiration est confiée à Redis : il n'est plus nécessaire de comparer des dates
+dans le code. Le cache est partagé, il survit à un redémarrage du conteneur
+\texttt{app} et peut servir à plusieurs instances du back. Si Redis est
+indisponible, \texttt{RedisCache} renvoie \texttt{null} et le provider interroge
+directement la source : l'application continue de répondre.
+
+\section{Diagramme de composants}
+La figure~\ref{fig:composants} montre les composants et leur répartition dans les
+deux conteneurs. Le conteneur \texttt{app} contient le front (fichiers statiques)
+et le back (fichiers \texttt{.js} chargés par \texttt{server.js}). Le diagramme est
+aussi fourni au format PlantUML (\texttt{docs/components.puml}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, scale=0.9, every node/.append style={transform shape},
+  comp/.style={draw, minimum width=2.4cm, minimum height=0.9cm, align=center},
+  lib/.style={comp, dashed}]
+  \node[comp, minimum width=1.8cm] (nav) at (0,0) {Navigateur};
+  \node[comp] (fro) at (3.4,2.4)  {\textbf{Front} (\texttt{public/})\\\texttt{index.html}, \texttt{app.js}};
+  \node[comp] (srv) at (3.4,0)    {\textbf{Point d'entrée}\\\texttt{server.js}};
+  \node[comp] (ctl) at (6.8,0)    {\textbf{MusicController}\\\texttt{musicController.js}};
+  \node[comp] (svc) at (10.2,0)   {\textbf{MusicService}\\\texttt{MusicService.js}};
+  \node[lib]  (exp) at (3.4,-2.6) {Bibliothèque\\\texttt{express}};
+  \node[comp] (reg) at (10.2,-2.6){\textbf{ProviderRegistry}\\\texttt{ProviderRegistry.js}};
+  \node[comp] (son) at (6.8,-5.2) {\textbf{Song}\\\texttt{Song.js}};
+  \node[comp] (pro) at (10.2,-5.2){\textbf{\textit{Provider}} (abstrait)\\\texttt{Provider.js}};
+  \node[comp] (rca) at (13.6,-5.2){\textbf{RedisCache}\\\texttt{RedisCache.js}};
+  \node[lib]  (xml) at (3.4,-7.8) {Bibliothèque\\\texttt{fast-xml-parser}};
+  \node[comp] (itu) at (6.8,-7.8) {\textbf{ItunesProvider}\\\texttt{ItunesProvider.js}};
+  \node[comp] (spo) at (10.2,-7.8){\textbf{SpotifyProvider}\\\texttt{SpotifyProvider.js}};
+  \node[comp] (db)  at (13.6,-10.4){\textbf{Redis}\\clés \texttt{top10:*}};
+  \node[comp, ellipse] (apl) at (6.8,-12.6)  {Apple\\flux XML};
+  \node[comp, ellipse] (api) at (10.2,-12.6) {Spotify\\API Web};
+
+  \draw[fleche] (nav.east) -- node[above, etiq]{3000} (srv.west);
+  \draw[retour] ([xshift=-4mm]srv.north) -- node[left, etiq]{sert} ([xshift=-4mm]fro.south);
+  \draw[fleche] ([xshift=4mm]fro.south) -- node[right, etiq]{\texttt{fetch /api}} ([xshift=4mm]srv.north);
+  \draw[fleche] (srv.east) -- (ctl.west);
+  \draw[fleche] (ctl.east) -- (svc.west);
+  \draw[fleche] (svc.south) -- node[right, etiq]{utilise} (reg.north);
+  \draw[fleche] (reg.south) -- node[right, etiq]{1..*} (pro.north);
+  \draw[retour] (pro.west) -- node[above, etiq]{«crée»} (son.east);
+  \draw[fleche] (pro.east) -- node[above, etiq]{get/set} (rca.west);
+  \draw[-{Triangle[open,length=3mm,width=2.6mm]}, dashed] (itu.north) -- ++(0,0.9) -| (pro.south);
+  \draw[-{Triangle[open,length=3mm,width=2.6mm]}, dashed] (spo.north) -- ++(0,0.9) -| (pro.south);
+  \draw[retour] (srv.south) -- node[right, etiq]{utilise} (exp.north);
+  \draw[retour] (itu.west) -- node[above, etiq]{utilise} (xml.east);
+  \draw[fleche] (rca.south) -- node[right, etiq]{TCP 6379\\(nom \texttt{redis})} (db.north);
+  \draw[fleche] (itu.south) -- node[right, etiq]{HTTP (XML)} (apl.north);
+  \draw[fleche] (spo.south) -- node[right, etiq]{HTTPS (JSON)} (api.north);
+
+  \node[draw, dotted, thick, fit=(fro)(srv)(ctl)(svc)(exp)(reg)(son)(pro)(rca)(xml)(itu)(spo), inner sep=3mm,
+    label={[font=\small]above:Conteneur \texttt{app} (image \texttt{top10-app})}] (capp) {};
+  \node[draw, dotted, thick, fit=(db), inner sep=3mm,
+    label={[font=\small]left:Conteneur \texttt{redis}}] (cred) {};
+  \node[draw, dashed, fit=(capp)(cred), inner sep=2mm,
+    label={[font=\small, anchor=north west]south west:Réseau bridge \texttt{top10-net}}] {};
+\end{tikzpicture}
+\caption{Diagramme de composants (flèche pleine : appel ; pointillée : dépendance ou héritage)}
+\label{fig:composants}
+\end{figure}
+
+\section{Diagramme de classes}
+La conception objet du TP1 est conservée (figure~\ref{fig:classes}). Deux éléments
+sont ajoutés : la classe \texttt{RedisCache}, utilisée par \texttt{Provider}, et le
+script du front \texttt{app.js}, qui remplace la vue générée côté serveur. Le
+contrôleur ne renvoie plus que du JSON (\texttt{getSongs} et
+\texttt{getProviders}). Le diagramme est aussi fourni au format PlantUML
+(\texttt{docs/classes.puml}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, scale=0.92, every node/.append style={transform shape}]
+  \node[inner sep=0] (fro) at (0,0)     {\classe{app.js (front)}{~}{+ main()\newline - afficherMenu(...)\newline - afficherChansons(songs)\newline - afficherErreur(msg)}};
+  \node[inner sep=0] (srv) at (5.2,0)   {\classe{Server}{app}{express.static('public')\newline app.get('/api/songs')\newline app.get('/api/providers')}};
+  \node[inner sep=0] (ctl) at (10.4,0)  {\classe{MusicController}{- musicService}{+ getSongs(req, res)\newline + getProviders(req, res)}};
+  \node[inner sep=0] (reg) at (5.2,-4.6){\classe{ProviderRegistry}{- providers : Map}{+ register(provider)\newline + get(name)\newline + names()}};
+  \node[inner sep=0] (svc) at (10.4,-4.6){\classe{MusicService}{- registry\newline - defaultProvider}{+ resolveName(name)\newline + providerNames()\newline + getTopSongs(name)}};
+  \node[inner sep=0] (son) at (0,-9.0)  {\classe{Song}{+ rank\newline + title\newline + artist\newline + image\newline + url}{~}};
+  \node[inner sep=0] (pro) at (5.2,-9.0){\classe{\textit{Provider}}{+ name\newline \# ttlSeconds\newline - key\newline - cache}{+ getTopSongs()\newline \textit{\# fetchTopSongs()}}};
+  \node[inner sep=0] (rca) at (10.4,-9.0){\classe{RedisCache}{- client}{+ connect()\newline + get(key)\newline + set(key, value, ttl)}};
+  \node[inner sep=0] (itu) at (2.9,-13.8){\classe{ItunesProvider}{- feedUrl\newline - parser}{\# fetchTopSongs()\newline - parseSongs(xml)}};
+  \node[inner sep=0] (spo) at (7.5,-13.8){\classe{SpotifyProvider}{- clientId\newline - clientSecret\newline - playlistId\newline - token}{\# fetchTopSongs()\newline - getToken()}};
+
+  \draw[retour] (fro.east) -- node[above, etiq]{fetch} (srv.west);
+  \draw[fleche] (srv.east) -- node[above, etiq]{appelle} (ctl.west);
+  \draw[fleche] (ctl.south) -- node[right, etiq]{délègue} (svc.north);
+  \draw[fleche] (svc.west) -- node[above, etiq]{utilise} (reg.east);
+  \draw[{Diamond[open,length=3mm,width=2.4mm]}-] (reg.south) -- node[right, etiq]{1..*} (pro.north);
+  \draw[retour] (pro.west) -- node[above, etiq]{«crée»} (son.east);
+  \draw[fleche] (pro.east) -- node[above, etiq]{cache} (rca.west);
+  \draw[-{Triangle[open,length=3.2mm,width=3mm]}] (itu.north) -- ++(0,0.9) -| (pro.south);
+  \draw[-{Triangle[open,length=3.2mm,width=3mm]}] (spo.north) -- ++(0,0.9) -| (pro.south);
+\end{tikzpicture}
+\caption{Diagramme de classes (la classe abstraite et sa méthode abstraite sont en italique)}
+\label{fig:classes}
+\end{figure}
+
+\section{Diagramme de séquence}
+La figure~\ref{fig:sequence} détaille l'affichage du classement iTunes. Le
+navigateur charge d'abord les fichiers statiques et la liste des sources
+(\texttt{/api/providers}), puis \texttt{app.js} demande les chansons. Le provider
+lit la clé Redis : si elle existe, la liste est renvoyée sans appel à Apple ;
+sinon le flux XML est téléchargé, converti, puis enregistré dans Redis pour dix
+minutes. Le diagramme est aussi fourni au format PlantUML
+(\texttt{docs/sequence.puml}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, boite/.append style={fill=white, font=\scriptsize, minimum width=2.2cm, minimum height=0.8cm}]
+  % lignes de vie
+  \foreach \x in {0,2.7,5.4,8.1,10.8,13.5} \draw[dashed] (\x,-0.5) -- (\x,-13.3);
+  % participants
+  \node[boite] at (0,0)    {\texttt{app.js}\\(front)};
+  \node[boite] at (2.7,0)  {\texttt{Music}\\\texttt{Controller}};
+  \node[boite] at (5.4,0)  {\texttt{Music}\\\texttt{Service}};
+  \node[boite] at (8.1,0)  {\texttt{Itunes}\\\texttt{Provider}};
+  \node[boite] at (10.8,0) {Redis};
+  \node[boite] at (13.5,0) {Apple\\flux XML};
+
+  % requête, service et recherche du provider
+  \draw[fleche] (0,-1.3) -- node[above]{\texttt{GET /api/songs}} (2.7,-1.3);
+  \draw[fleche] (2.7,-2.1) -- node[above]{\texttt{getTopSongs('itunes')}} (5.4,-2.1);
+  \draw[fleche] (5.4,-2.6) -- (6.2,-2.6) -- (6.2,-3.05) -- (5.45,-3.05);
+  \node[anchor=west, fill=white, inner sep=1pt] at (6.3,-2.83) {\texttt{registry.get('itunes')}};
+  \draw[fleche] (5.4,-3.9) -- node[above]{\texttt{getTopSongs()}} (8.1,-3.9);
+  \draw[fleche] (8.1,-4.7) -- node[above]{GET top10:itunes} (10.8,-4.7);
+
+  % cadre alt
+  \draw (7.4,-5.2) rectangle (14.4,-10.4);
+  \node[draw, fill=white, anchor=north west, inner sep=2pt, font=\scriptsize\bfseries] at (7.4,-5.2) {alt};
+  \node[fill=white, inner sep=1pt, anchor=west] at (8.3,-5.5) {[clé présente (moins de 10 min)]};
+  \draw[retour] (10.8,-6.2) -- node[above]{\texttt{Song[10]}} (8.1,-6.2);
+  \draw[dashed] (7.4,-6.7) -- (14.4,-6.7);
+  \node[fill=white, inner sep=1pt, anchor=west] at (8.3,-7.0) {[clé absente ou expirée]};
+  \draw[fleche] (8.1,-7.8) -- node[above, pos=0.7, fill=white, inner sep=1pt]{\texttt{fetch(feedUrl)}} (13.5,-7.8);
+  \draw[retour] (13.5,-8.4) -- node[above, pos=0.3, fill=white, inner sep=1pt]{XML} (8.1,-8.4);
+  \draw[fleche] (8.1,-8.8) -- (8.9,-8.8) -- (8.9,-9.25) -- (8.15,-9.25);
+  \node[anchor=west, fill=white, inner sep=1pt] at (9.0,-9.03) {\texttt{parseSongs(xml)}};
+  \draw[fleche] (8.1,-10.0) -- node[above]{SET (EX 600 s)} (10.8,-10.0);
+
+  % retours et affichage
+  \draw[retour] (8.1,-10.9) -- node[above]{\texttt{Song[10]}} (5.4,-10.9);
+  \draw[retour] (5.4,-11.5) -- node[above]{\texttt{Song[10]}} (2.7,-11.5);
+  \draw[retour] (2.7,-12.1) -- node[above]{JSON (200)} (0,-12.1);
+  \draw[fleche] (0,-12.5) -- (0.8,-12.5) -- (0.8,-12.95) -- (0.05,-12.95);
+  \node[anchor=west] at (0.9,-12.73) {\texttt{afficherChansons(songs)}};
+\end{tikzpicture}
+\caption{Diagramme de séquence d'une requête avec le provider iTunes}
+\label{fig:sequence}
+\end{figure}
+
+\section{Dockerfile}
+Le Dockerfile construit l'image du conteneur \texttt{app}
+(listing~\ref{lst:dockerfile}). Par rapport au TP1, il copie aussi le dossier
+\texttt{public/} : le front et le back sont dans la même image.
+
+\begin{lstlisting}[caption={Fichier Dockerfile}, label={lst:dockerfile}]
+FROM node:22-alpine
+WORKDIR /app
+
+COPY package.json ./
+RUN npm install --omit=dev
+
+COPY src ./src
+COPY public ./public
+USER node
+EXPOSE 3000
+CMD ["node", "src/server.js"]
+\end{lstlisting}
+
+\section{Fichier \texttt{docker-compose.yml}}
+Docker Compose décrit plusieurs conteneurs dans un seul fichier et les lance
+ensemble (listing~\ref{lst:compose}).
+
+\begin{lstlisting}[caption={Fichier docker-compose.yml (variables Spotify omises)}, label={lst:compose}]
+name: front-backend-redis
+
+services:
+  app:
+    build: .
+    image: top10-app
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - top10-net
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - top10-net
+
+networks:
+  top10-net:
+    driver: bridge
+\end{lstlisting}
+
+\begin{itemize}
+  \item \texttt{services} : un service par conteneur. \texttt{app} est construit à
+        partir du Dockerfile (\texttt{build: .}), \texttt{redis} utilise une image
+        officielle ;
+  \item \texttt{ports} : publie le port 3000 du conteneur sur la machine (variable
+        \texttt{PORT}, 3000 par défaut). \texttt{redis} n'a pas de section
+        \texttt{ports} : il reste privé ;
+  \item \texttt{environment} : adresse de Redis, avec le nom du service comme nom
+        d'hôte ;
+  \item \texttt{depends\_on} avec \texttt{service\_healthy} : \texttt{app} ne
+        démarre qu'une fois Redis prêt, vérifié par le \texttt{healthcheck}
+        (\texttt{redis-cli ping}) ;
+  \item \texttt{networks} : déclare le réseau \texttt{top10-net} de type bridge et
+        y connecte les deux services.
+\end{itemize}
+
+\section{Exécution et vérification}
+Deux commandes suffisent (listing~\ref{lst:run}) ; les scripts \texttt{npm run dev}
+et \texttt{npm run stop} les exécutent.
+
+\begin{lstlisting}[caption={Lancement et arrêt}, label={lst:run}]
+docker compose up --build     # construit l'image et lance les deux conteneurs
+docker compose down           # arrête et supprime les conteneurs et le réseau
+\end{lstlisting}
+
+La page est disponible sur \url{http://localhost:3000}, l'API sur
+\url{http://localhost:3000/api/songs} et \url{http://localhost:3000/api/providers}.
+Le tableau~\ref{tab:tests} résume les vérifications effectuées.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{p{5.6cm}p{8.4cm}}
+\toprule
+\textbf{Test} & \textbf{Résultat} \\
+\midrule
+Premier appel \texttt{/api/songs} & 200, dix chansons, environ 1,2 s (appel à Apple) \\
+Deuxième appel & 200, environ 0,01 s (lu dans Redis) \\
+Clés Redis & \texttt{top10:itunes} (TTL 600 s) et \texttt{top10:itunes:secours} \\
+\texttt{?provider=deezer} & 400, liste des providers disponibles \\
+\texttt{?provider=spotify} sans clés & 502, message d'erreur explicite \\
+Conteneur \texttt{redis} arrêté & 200 : appel direct à Apple, sans cache \\
+Réseau \texttt{top10-net} & Pilote bridge, une adresse IP privée par conteneur \\
+\bottomrule
+\end{tabular}
+\caption{Vérifications de l'application}
+\label{tab:tests}
+\end{table}
+
+\section{Conclusion}
+Docker Compose permet de décrire une application composée de plusieurs conteneurs
+dans un seul fichier et de la lancer en une commande. Le réseau bridge relie les
+conteneurs par leur nom de service tout en les isolant de la machine : seul le
+port du conteneur \texttt{app} est publié. Le passage à Redis n'a modifié que la
+classe \texttt{Provider} et ses sous-classes : la séparation en couches du TP1 a
+permis de changer le stockage du cache sans toucher au contrôleur ni au service.
+
+\end{document}

@@ -1,0 +1,60 @@
+@startuml components
+title Diagramme de composants : front + back et Redis sur un réseau bridge
+
+actor Navigateur
+
+node "Réseau bridge top10-net (docker-compose.yml)" {
+
+  node "Conteneur app (image top10-app, Node.js 22 / Alpine)" {
+    package "Front (public/)" {
+      [index.html + style.css] as HTML
+      [app.js] as JS
+    }
+    package "Back (src/)" {
+      [Point d'entrée\nserver.js] as S
+      [MusicController\nmusicController.js] as C
+      [MusicService\nMusicService.js] as M
+      [ProviderRegistry\nProviderRegistry.js] as R
+      [Provider (abstrait)\nProvider.js] as P
+      [Song\nSong.js] as SO
+      [ItunesProvider\nItunesProvider.js] as I
+      [SpotifyProvider\nSpotifyProvider.js] as SP
+      [RedisCache\nRedisCache.js] as RC
+    }
+    [express] as EX <<bibliothèque>>
+    [fast-xml-parser] as XP <<bibliothèque>>
+    [redis (client)] as RL <<bibliothèque>>
+  }
+
+  node "Conteneur redis (image redis:7-alpine)" {
+    database "Redis\nclés top10:*" as DB
+  }
+}
+
+cloud "Apple\nflux XML" as A
+cloud "Spotify\nAPI Web" as SA
+
+Navigateur --> S : HTTP 3000\n(page + /api)
+S ..> HTML : sert (fichiers statiques)
+JS --> S : fetch /api/songs\nfetch /api/providers
+S --> C
+C --> M
+M --> R
+R --> P : 1..*
+P ..> SO : «crée»
+P --> RC : get / set
+I ..|> P
+SP ..|> P
+S ..> EX
+I ..> XP
+RC ..> RL
+RC --> DB : TCP 6379\n(nom DNS "redis")
+I --> A : HTTP (XML)
+SP --> SA : HTTPS (JSON)
+
+note bottom of DB
+  Aucun port publié :
+  accessible uniquement
+  depuis le réseau bridge
+end note
+@enduml

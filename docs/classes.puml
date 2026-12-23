@@ -1,0 +1,87 @@
+@startuml classes
+title Diagramme de classes
+
+class Song {
+  +rank : number
+  +title : string
+  +artist : string
+  +image : string
+  +url : string
+}
+
+abstract class Provider {
+  +name : string
+  #ttlSeconds : number
+  -key : string
+  -cache : RedisCache
+  +getTopSongs() : Song[]
+  {abstract} #fetchTopSongs() : Song[]
+}
+
+class ItunesProvider {
+  -feedUrl : string
+  -parser : XMLParser
+  #fetchTopSongs() : Song[]
+  -parseSongs(xml) : Song[]
+}
+
+class SpotifyProvider {
+  -clientId : string
+  -clientSecret : string
+  -playlistId : string
+  -token
+  #fetchTopSongs() : Song[]
+  -getToken() : string
+}
+
+class RedisCache {
+  -client
+  +connect()
+  +get(key)
+  +set(key, value, ttlSeconds)
+}
+
+class ProviderRegistry {
+  -providers : Map<string, Provider>
+  +register(provider)
+  +get(name) : Provider
+  +names() : string[]
+}
+
+class MusicService {
+  -registry : ProviderRegistry
+  -defaultProvider : string
+  +resolveName(name) : string
+  +providerNames() : string[]
+  +getTopSongs(name) : Song[]
+}
+
+class MusicController {
+  -musicService : MusicService
+  +getSongs(req, res)
+  +getProviders(req, res)
+}
+
+class Server <<Express>> {
+  express.static('public')
+  app.get('/api/songs')
+  app.get('/api/providers')
+}
+
+class "app.js" as Front <<front, navigateur>> {
+  +main()
+  -afficherMenu(providers, current)
+  -afficherChansons(songs)
+  -afficherErreur(message)
+}
+
+Front ..> Server : fetch (JSON)
+Server --> MusicController : appelle
+MusicController --> MusicService : délègue
+MusicService --> ProviderRegistry : utilise
+ProviderRegistry o-- "1..*" Provider
+Provider <|-- ItunesProvider
+Provider <|-- SpotifyProvider
+Provider --> RedisCache : cache
+Provider ..> Song : «crée»
+@enduml

@@ -1,0 +1,43 @@
+@startuml sequence
+title Diagramme de séquence : affichage du Top 10 iTunes
+
+actor Navigateur
+participant "app.js\n(front)" as F
+participant MusicController as C
+participant MusicService as S
+participant ItunesProvider as I
+database "Redis" as R
+participant "Apple\n(flux XML)" as A
+
+Navigateur -> C : GET / (fichiers statiques)
+C --> Navigateur : index.html, app.js, style.css
+note right of C : servis par express.static,\navant le contrôleur
+Navigateur -> F : exécute app.js
+F -> C : GET /api/providers
+C --> F : { providers, default }
+F -> C : GET /api/songs?provider=itunes
+C -> S : getTopSongs('itunes')
+S -> S : registry.get('itunes')
+S -> I : getTopSongs()
+I -> R : GET top10:itunes
+alt clé présente (moins de 10 min)
+  R --> I : Song[10]
+else clé absente (expirée)
+  R --> I : null
+  I -> A : fetch(feedUrl)
+  A --> I : XML
+  I -> I : parseSongs(xml)
+  I -> R : SET top10:itunes EX 600
+  I -> R : SET top10:itunes:secours
+end
+I --> S : Song[10]
+S --> C : Song[10]
+C --> F : JSON (200)
+F -> F : afficherChansons(songs)
+
+note over I, A
+  Apple en panne : la copie top10:itunes:secours est renvoyée,
+  sinon le contrôleur répond 502.
+  Redis absent : l'appel à Apple est fait directement.
+end note
+@enduml

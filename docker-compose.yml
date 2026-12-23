@@ -1,0 +1,34 @@
+name: front-backend-redis
+
+services:
+  # Front + back : un seul conteneur (Express sert public/ et l'API /api)
+  app:
+    build: .
+    image: top10-app
+    ports:
+      - "${PORT:-3000}:3000" # machine:conteneur (PORT=3100 pour changer le port de la machine)
+    environment:
+      REDIS_URL: redis://redis:6379 # "redis" = nom du service, résolu par le DNS du réseau bridge
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+      SPOTIFY_PLAYLIST_ID: ${SPOTIFY_PLAYLIST_ID:-}
+    depends_on:
+      redis:
+        condition: service_healthy # attend que Redis réponde
+    networks:
+      - top10-net
+
+  # Cache : aucun port publié, accessible uniquement depuis le réseau top10-net
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - top10-net
+
+networks:
+  top10-net:
+    driver: bridge
