@@ -11,9 +11,20 @@
 \usepackage{booktabs}
 \usepackage{float}
 \usepackage{fancyhdr}
+\usepackage{xcolor}
+\usepackage[skins,breakable]{tcolorbox}
 \usepackage[hidelinks]{hyperref}
 
 \addto\captionsfrench{\renewcommand{\tablename}{Tableau}}
+
+% Couleurs et mise en évidence des détails techniques
+\definecolor{bleu}{RGB}{0,82,155}
+\definecolor{bleuclair}{RGB}{234,242,251}
+\newcommand{\detail}[1]{\textcolor{bleu}{\textbf{#1}}}
+\newcommand{\dtt}[1]{\textcolor{bleu}{\texttt{#1}}}
+\newtcolorbox{encadre}[1]{enhanced, breakable, colback=bleuclair,
+  colframe=bleu, coltitle=white, fonttitle=\bfseries\small, title={#1},
+  boxrule=0.6pt, arc=2pt, left=6pt, right=6pt, top=4pt, bottom=4pt}
 
 \pagestyle{fancy}
 \fancyhf{}
@@ -33,6 +44,13 @@
   keepspaces=true,
   literate={é}{{\'e}}1 {è}{{\`e}}1 {à}{{\`a}}1 {ê}{{\^e}}1 {ç}{{\c{c}}}1
            {ô}{{\^o}}1 {É}{{\'E}}1 {û}{{\^u}}1 {î}{{\^i}}1
+}
+% Style « console » : sorties de commandes Docker, en bleu
+\lstdefinestyle{console}{
+  basicstyle=\ttfamily\footnotesize\color{bleu},
+  backgroundcolor=\color{bleuclair},
+  rulecolor=\color{bleu},
+  frame=single
 }
 
 \tikzset{
@@ -108,19 +126,189 @@ n'est joignable que depuis le réseau bridge.
 
 \section{Réseau bridge}
 Un réseau \emph{bridge} est un réseau virtuel privé créé par Docker sur la machine
-hôte. Le fichier \texttt{docker-compose.yml} déclare le réseau \texttt{top10-net}
-(pilote \texttt{bridge}) et y connecte les deux services :
+hôte. Le fichier \texttt{docker-compose.yml} déclare le réseau \dtt{top10-net}
+(pilote \dtt{bridge}) et y connecte les deux services. Docker Compose préfixe son
+nom par celui du projet : le réseau réellement créé s'appelle
+\dtt{front-backend-redis\_top10-net}.
+
+\subsection{Rôle du réseau}
 \begin{itemize}
-  \item chaque conteneur reçoit une adresse IP privée sur ce réseau (par exemple
-        172.18.0.2 pour \texttt{redis} et 172.18.0.3 pour \texttt{app}) ;
-  \item Docker fournit un DNS interne : le nom du service sert de nom d'hôte. Le
-        back se connecte donc à \texttt{redis://redis:6379} sans connaître
-        l'adresse IP, qui peut changer à chaque démarrage ;
-  \item le réseau isole les conteneurs : sans publication de port (\texttt{ports}),
-        un service n'est pas accessible depuis la machine. C'est le cas de Redis ;
-  \item la publication \texttt{3000:3000} relie le port de la machine à celui du
-        conteneur \texttt{app}, ce qui rend la page accessible au navigateur.
+  \item \detail{Adressage privé} : chaque conteneur reçoit une adresse IP dans le
+        sous-réseau du bridge, attribuée automatiquement par Docker (IPAM) ;
+  \item \detail{Résolution de noms} : Docker fournit un DNS interne où le nom du
+        service sert de nom d'hôte. Le back se connecte à
+        \dtt{redis://redis:6379} sans connaître l'adresse IP, qui peut changer à
+        chaque démarrage ;
+  \item \detail{Isolation} : un service sans section \texttt{ports} n'est pas
+        accessible depuis la machine hôte. C'est le cas de Redis ;
+  \item \detail{Publication de port} : la règle \dtt{ports} du service
+        \texttt{app} relie un port de la machine au port 3000 du conteneur, ce qui
+        rend la page accessible au navigateur.
 \end{itemize}
+
+\subsection{Inspection du réseau}
+Les mesures ci-dessous ont été relevées sur l'application en fonctionnement,
+lancée avec \dtt{PORT=3100} (le port 3000 de la machine était déjà occupé par le
+conteneur du TP1). La commande \texttt{docker network ls} confirme la création du
+réseau par Docker Compose (listing~\ref{lst:netls}).
+
+\begin{lstlisting}[style=console, caption={Liste des réseaux Docker}, label={lst:netls}]
+> docker network ls --filter name=top10
+NETWORK ID     NAME                            DRIVER    SCOPE
+10822b7a9bfa   front-backend-redis_top10-net   bridge    local
+\end{lstlisting}
+
+La commande \texttt{docker network inspect} donne la configuration complète du
+réseau. Le listing~\ref{lst:netinspect} en reproduit les champs utiles.
+
+\begin{lstlisting}[style=console, caption={Extrait de \texttt{docker network inspect front-backend-redis\_top10-net}}, label={lst:netinspect}]
+{
+  "Name": "front-backend-redis_top10-net",
+  "Scope": "local",
+  "Driver": "bridge",
+  "EnableIPv4": true,
+  "EnableIPv6": false,
+  "IPAM": {
+    "Driver": "default",
+    "Config": [ { "Subnet": "172.18.0.0/16", "Gateway": "172.18.0.1" } ]
+  },
+  "Internal": false,
+  "Labels": {
+    "com.docker.compose.network": "top10-net",
+    "com.docker.compose.project": "front-backend-redis"
+  },
+  "Containers": {
+    "...": { "Name": "front-backend-redis-app-1",
+             "MacAddress": "ee:1e:c8:71:6e:0e",
+             "IPv4Address": "172.18.0.3/16" },
+    "...": { "Name": "front-backend-redis-redis-1",
+             "MacAddress": "12:f4:95:4a:29:c8",
+             "IPv4Address": "172.18.0.2/16" }
+  }
+}
+\end{lstlisting}
+
+Les tableaux~\ref{tab:reseau} et~\ref{tab:conteneurs} résument cette inspection.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lll}
+\toprule
+\textbf{Propriété} & \textbf{Valeur} & \textbf{Signification} \\
+\midrule
+Pilote (\texttt{Driver})     & \detail{bridge}          & Réseau virtuel local à la machine \\
+Portée (\texttt{Scope})      & \detail{local}           & Limité à cet hôte Docker \\
+Sous-réseau (\texttt{Subnet})& \detail{172.18.0.0/16}   & Plage des adresses des conteneurs \\
+Passerelle (\texttt{Gateway})& \detail{172.18.0.1}      & Interface de l'hôte sur le réseau \\
+\texttt{Internal}            & \detail{false}           & Accès à Internet autorisé (Apple, Spotify) \\
+IPv6                         & \detail{désactivé}       & Adressage IPv4 uniquement \\
+\bottomrule
+\end{tabular}
+\caption{Configuration du réseau \texttt{top10-net}}
+\label{tab:reseau}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llll}
+\toprule
+\textbf{Conteneur} & \textbf{Adresse IPv4} & \textbf{Adresse MAC} & \textbf{Port publié} \\
+\midrule
+\texttt{front-backend-redis-app-1}   & \detail{172.18.0.3} & \dtt{ee:1e:c8:71:6e:0e} & \detail{3100 $\rightarrow$ 3000/tcp} \\
+\texttt{front-backend-redis-redis-1} & \detail{172.18.0.2} & \dtt{12:f4:95:4a:29:c8} & \detail{aucun} (6379 interne) \\
+\bottomrule
+\end{tabular}
+\caption{Conteneurs connectés au réseau \texttt{top10-net}}
+\label{tab:conteneurs}
+\end{table}
+
+\begin{encadre}{À retenir}
+\texttt{Internal: false} signifie que le réseau n'est pas coupé de l'extérieur :
+le conteneur \texttt{app} peut joindre Apple et Spotify par la passerelle
+\detail{172.18.0.1}. L'isolation de Redis ne vient donc pas du réseau lui-même
+mais de l'\detail{absence de publication de port}.
+\end{encadre}
+
+\subsection{Liaison entre \texttt{localhost} et le conteneur}
+Le navigateur ne connaît pas l'adresse privée du conteneur : il s'adresse à
+\texttt{localhost}, c'est-à-dire à la machine hôte. La règle
+\dtt{"\$\{PORT:-3000\}:3000"} demande à Docker d'écouter sur le port choisi de la
+machine et de rediriger chaque connexion (règle NAT) vers le port 3000 du
+conteneur \texttt{app}, à travers la passerelle du bridge
+(figure~\ref{fig:ports}). Le serveur Express écoute sur ce port dans le conteneur
+(\texttt{app.listen(3000)}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[boite/.append style={minimum width=2.4cm},
+  cont/.style={boite, draw=bleu, fill=bleuclair, thick}]
+  \node[boite] (nav) at (0,0)     {Navigateur};
+  \node[boite] (hot) at (3.9,0)   {Machine hôte\\\dtt{localhost:3100}};
+  \node[cont]  (gw)  at (7.8,0)   {Passerelle\\\dtt{172.18.0.1}};
+  \node[cont]  (app) at (11.7,0)  {\texttt{app}\\\dtt{172.18.0.3:3000}};
+  \node[cont]  (red) at (11.7,-2.4) {\texttt{redis}\\\dtt{172.18.0.2:6379}};
+
+  \draw[fleche] (nav) -- node[etiq, above]{HTTP} (hot);
+  \draw[fleche, bleu, thick] (hot) -- node[etiq, above]{NAT\\\texttt{3100:3000}} (gw);
+  \draw[fleche, bleu, thick] (gw) -- (app);
+  \draw[fleche, bleu, thick] (app) -- node[etiq, right]{DNS : \texttt{redis}} (red);
+  \draw[fleche, dashed, red!70!black] (hot.south) |- node[etiq, below, pos=0.75]{aucun port publié : connexion refusée} (red.west);
+
+  \node[draw=bleu, dashed, fit=(gw)(app)(red), inner sep=3mm,
+    label={[font=\small, text=bleu]above:Réseau bridge \texttt{top10-net} (172.18.0.0/16)}] {};
+\end{tikzpicture}
+\caption{Chemin d'une requête de \texttt{localhost:3100} jusqu'au conteneur \texttt{app}}
+\label{fig:ports}
+\end{figure}
+
+La commande \texttt{docker port} affiche les règles de publication de chaque
+conteneur (listing~\ref{lst:port}) : une règle pour \texttt{app}, aucune pour
+\texttt{redis}.
+
+\begin{lstlisting}[style=console, caption={Ports publiés sur la machine hôte}, label={lst:port}]
+> docker port front-backend-redis-app-1
+3000/tcp -> 0.0.0.0:3100
+3000/tcp -> [::]:3100
+> docker port front-backend-redis-redis-1
+                                   (aucune sortie : pas de port publié)
+\end{lstlisting}
+
+Le port de la machine se change sans toucher au code : par défaut la règle est
+\dtt{3000:3000}, avec \dtt{PORT=3100} elle devient \dtt{3100:3000}, et le
+conteneur écoute toujours sur 3000.
+
+\subsection{Vérification de la communication}
+Le listing~\ref{lst:verif} vérifie les trois propriétés du réseau : la résolution
+du nom \texttt{redis} depuis \texttt{app}, la connexion TCP entre les deux
+conteneurs, et l'isolation de Redis vis-à-vis de la machine hôte.
+
+\begin{lstlisting}[style=console, caption={Tests de résolution, de connexion et d'isolation}, label={lst:verif}]
+> docker compose exec app getent hosts redis
+172.18.0.2        redis  redis
+> docker compose exec app node -e "require('net').connect(6379,'redis', ...)"
+TCP redis:6379 OK
+> curl localhost:6379                       # depuis la machine hôte
+curl: (7) Failed to connect to localhost port 6379
+> curl -o /dev/null -w "%{http_code}" localhost:3100/api/songs
+200
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{p{6.2cm}p{3cm}p{4.6cm}}
+\toprule
+\textbf{Test} & \textbf{Résultat} & \textbf{Conclusion} \\
+\midrule
+Résolution DNS de \texttt{redis} depuis \texttt{app} & \detail{172.18.0.2} & DNS interne du bridge fonctionnel \\
+Connexion \texttt{app} $\rightarrow$ \texttt{redis:6379} & \detail{réussie} & Communication entre conteneurs \\
+\texttt{localhost:6379} depuis l'hôte & \detail{refusée} & Redis isolé de la machine \\
+\texttt{localhost:3100/api/songs} & \detail{200} & Publication de port effective \\
+\bottomrule
+\end{tabular}
+\caption{Synthèse des vérifications réseau}
+\label{tab:verifreseau}
+\end{table}
 
 \section{Cache Redis dans \texttt{Provider}}
 Dans le TP1, le cache était une variable en mémoire de chaque provider. Il est
